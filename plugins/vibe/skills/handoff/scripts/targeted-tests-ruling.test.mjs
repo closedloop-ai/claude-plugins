@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { renderEvidenceComment } from "./pr-evidence-comment.mjs";
 import { evidenceProblems, prEvidenceValidationProblems } from "./pr-facts.mjs";
-import { targetedTestsRuling } from "./targeted-tests-ruling.mjs";
+import { desktopProofLeftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { COMMIT, FILES, LANE, RULING_ID, RULINGS, SELECTED_ONLY, SOURCE, TARGET, TICKET, ruledEvidence } from "./targeted-tests-ruling-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
@@ -215,4 +215,31 @@ test("ISS-16226 the PR evidence comment renders and names each selected lane and
   assert.ok(failed.includes("| no passing run |"), "an unrun target is never called covered by CI");
   assert.throws(() => render({ ...uncited, rerunCycles: undefined }), /rerunCycles must record isolated reruns/, "evidence that is wrong is still refused");
   assert.throws(() => render({ ...uncited, runs: [{ lane: "web-host", command: "control web", status: "passed", commit: COMMIT }, uncited.runs[1]] }), /web-host: command or visible outcome missing/);
+});
+
+test("an unavailable Desktop spec may leave its mutation proof to CI with the recorded ruling", () => {
+  const prefix = "apps/desktop/e2e/";
+  const spec = prefix + "settings.spec.ts";
+  const runs = {
+    e2eCapability: { unavailableSpecs: [spec] },
+    testRuns: [{ path: spec, status: "not-run", ruling: RULING_ID, reason: "no displayless Desktop host", proof: "left-to-ci", ciOwner: "desktop batch" }],
+  };
+  assert.equal(desktopProofLeftByRuling(runs, prefix, RULING_ID, spec), true);
+  assert.equal(desktopProofLeftByRuling(runs, prefix, null, spec), false);
+  assert.equal(desktopProofLeftByRuling(runs, prefix, RULING_ID, prefix + "another.spec.ts"), false);
+  assert.equal(desktopProofLeftByRuling({ ...runs, e2eCapability: { unavailableSpecs: [] } }, prefix, RULING_ID, spec), false);
+});
+
+test("frozen skip wording binds the decision to the frozen check", () => {
+  const evidence = ruledEvidence("rulings");
+  const verify = (decision) => targetedTestsRuling(evidence, {
+    rulingsText: `## ${RULING_ID} (Operator, 2026-12-11)\n${decision}\n`, frozenRender: true,
+  });
+  for (const decision of ["Skip the frozen story check.", "The frozen rendering can be skipped.",
+    "Frozen render: not run.", "No need to run the v1.0 story check.", "Leave the frozen check off."]) {
+    assert.equal(verify(decision).id, RULING_ID, decision);
+  }
+  for (const decision of ["Do not skip the frozen story check.", "Skip Desktop CI and run the frozen check."]) {
+    assert.match(verify(decision).problems.join("\n"), /Skip the frozen story check/);
+  }
 });

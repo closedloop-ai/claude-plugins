@@ -236,3 +236,14 @@ test("no context or lease value ever appears in the status env-ctl returns", asy
   guard(createEnvCtl({ ...BOUND, run: real }).publish({ worktree, stdin: bytes }));
   guard(createEnvCtl({ ...BOUND, run: real }).publish({ worktree, stdin: envelope({ ...context, lease: "a-different-lease" }) }));
 });
+
+test("publish lets the native pre-push use its full time budget", () => {
+  const bytes = envelope({ worktree: "/wt" });
+  const rec = recorder(routesFor());
+  const run = (command, args, options) => args.includes("main-sync-push")
+    ? ((options.timeoutMs ?? 120_000) > 15 * 60_000
+      ? { status: 0, stdout: '{"ok":true,"mainSync":{"pushed":true}}', stderr: "" }
+      : { status: 124, stdout: "", stderr: "timeout" })
+    : rec.run(command, args, options);
+  assert.equal(createEnvCtl({ ...BOUND, run, ...clock() }).publish({ worktree: "/wt", stdin: bytes }).pushed, true);
+});

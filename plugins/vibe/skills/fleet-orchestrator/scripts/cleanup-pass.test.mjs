@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 
 const QUEUED = 'retirement queued for a later pass';
@@ -77,12 +79,15 @@ test('a removal, a new kept worktree, a changed lasting reason and a failed host
   assert.match(changed.text, /KEPT \/w\/b: worktree has unknown ignored data: notes\.txt/);
   assert.equal(pass({ leftover: kept(after) }).rewritten, false);
 
+  assert.equal(pass(new Error('cleanup timed out during remote inventory')).rewritten, false);
+  assert.equal(pass({ leftover: kept(after) }).rewritten, false);
+  assert.equal(pass(new Error('ssh refused')).rewritten, false);
   const failed = pass(new Error('ssh refused'));
   assert.equal(failed.rewritten, true);
   assert.match(failed.text, /^- local: CLEANUP-FAILED ssh refused$/m);
   assert.match(failed.text, /KEPT \/w\/c/, 'the trees of a host that did not answer keep their last known reason');
   assert.equal(pass(new Error('ssh refused')).rewritten, false);
-  assert.equal(pass({ leftover: kept(after) }).rewritten, false, 'a host that works again is no news');
+  assert.equal(pass({ leftover: kept(after) }).rewritten, false, "a host that works again is no news");
   assert.doesNotMatch(pass({ leftover: kept({ ...after, '/w/d': 'locked' }) }).text, /CLEANUP-FAILED/);
 });
 
@@ -136,4 +141,19 @@ test('the report starts with one count per reason and marks those a person decid
     '- 1: ignored data the cleanup does not know',
     '- 1: pull request still open',
     '']);
+});
+
+test('the fleet wrapper names the remote inventory step when its transport times out', (t) => {
+  const { dir } = program(t);
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\ncat >/dev/null\nexit 124\n', { mode: 0o755 });
+  writeFileSync(path.join(dir, 'config.env'),
+    `REMOTE_HOST=fixture\nREMOTE_STATE_DIR=${dir}/remote\nREMOTE_SHELL="bash -c"\n`);
+  const fleet = fileURLToPath(new URL('./fleet.sh', import.meta.url));
+  const result = spawnSync('bash', [fleet, dir, 'remote', 'cleanup'], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+  });
+  assert.equal(result.status, 124, result.stderr);
+  assert.match(result.stderr, /cleanup timed out during remote inventory/);
 });

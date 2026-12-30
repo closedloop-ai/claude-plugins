@@ -7,6 +7,9 @@
 // Importer JSON shape: {"importers":{"changed/file":["importer/file"]}}.
 // Evidence JSON shape: {"screens":[{"id":"screen","states":[],"flagArms":[]}]}.
 
+import { createImportClosure, SOURCE_FILE } from "./source-imports.mjs";
+import { gitBaseReader } from "./frozen-render-base.mjs";
+import { committedFile } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { documentationOnlyMainMerge } from "../../../lib/vibe/scripts/main-merge-evidence.mjs";
 import { execFileSync } from "node:child_process";
@@ -414,6 +417,60 @@ export function classifyQaImpact({ files, before, after, changes = new Map(), im
       reason: "changed files are not proven safe for local functional coverage" }, warnings);
   }
   return { outcome: QaImpact.None, lanes: [], screens: [], changedFiles: files, reason: "every changed file is explicitly proven safe" };
+}
+
+/** Shared inputs can reach a surface through the runtime without a source import. */
+function captureSharedInput(file) {
+  return SHARED_LANE_INPUT.test(file) || UI_TOKEN_SOURCE.test(file) || UI_CONFIG.test(file)
+    || /(?:^|\/)(?:\.storybook|public|tokens?|themes?)\/|(?:^|\/)(?:tokens?|themes?)[.-]|(?:^|\/)\.env(?:\.|$)/i.test(file)
+    || /\.(?:css|scss|sass|less)$/i.test(file) && !/\.module\.(?:css|scss|sass|less)$/i.test(file);
+}
+
+/** Use the same immutable blob reader and import walk as frozen story selection. */
+function captureDependencies(worktree, revision, paths) {
+  const { baseFiles, baseBlobs } = gitBaseReader(worktree, revision);
+  const nonRegular = new Set(readGitInventory(worktree, ["ls-tree", "-r", "-z", revision]).split("\0")
+    .filter(entry => /^(?:120000|160000) /.test(entry)).map(entry => entry.slice(entry.indexOf("\t") + 1)));
+  const read = (files) => {
+    if (files.some(file => /[\r\n]/.test(file) || nonRegular.has(file))) throw new Error("unsupported capture dependency");
+    const texts = baseBlobs(files);
+    if ([...texts.values()].some(source => source === null || /\bimport\s*\.\s*meta\s*\.\s*glob\b/.test(source))) {
+      throw new Error("unreadable or dynamic capture dependency");
+    }
+    return texts;
+  };
+  const closure = createImportClosure(baseFiles, read, undefined, { valueOnly: true, strictLocal: true, strictWorkspace: true })(paths);
+  if (paths.some(file => !closure.has(file) || !SOURCE_FILE.test(file)) || [...closure].some(file => nonRegular.has(file))) {
+    throw new Error("capture path is missing or unsupported");
+  }
+  return closure;
+}
+
+/** Carry a capture only when both revisions prove the same unaffected source closure. */
+export function captureCarryReason(worktree, from, to, paths) {
+  try {
+    if (!/^[a-f0-9]{40}$/.test(from) || !/^[a-f0-9]{40}$/.test(to)) return null;
+    git(worktree, ["merge-base", "--is-ancestor", from, to]);
+    const captured = new Set(paths);
+    let config = null;
+    try { config = committedFile(worktree, from, CONFIG_DEFAULT); } catch { /* No committed documentation policy. */ }
+    const docs = config ? configuredPaths(JSON.parse(UTF8.decode(config)), "docs") : [];
+    const entries = changedEntries(worktree, from, to);
+    if (entries.some(({ path: file, oldMode, newMode }) => captured.has(file) || captureSharedInput(file)
+        || [oldMode, newMode].some(mode => !["000000", "100644"].includes(mode)))) return null;
+    const safe = ({ path: file }) => CI_CONFIG.test(file) || SAFE_ROOT_FILES.has(file)
+      || DOC_FILE.test(file) && inConfiguredPath(file, docs)
+      || isTestFile(file) && !BARE_FIXTURE.test(file) && !/(?:^|\/)__(?:fixtures|mocks)__\//.test(file);
+    const knownNonRendering = entries.every(safe);
+    if (paths.length === 0) return knownNonRendering ? "the intervening changes cannot affect the captured surface" : null;
+    if (entries.some(entry => !safe(entry) && !SOURCE_FILE.test(entry.path))) return null;
+    const before = captureDependencies(worktree, from, paths);
+    const after = captureDependencies(worktree, to, paths);
+    if (before.size !== after.size || [...after].some(file => !before.has(file))
+        || entries.some(({ path: file }) => before.has(file))) return null;
+    return knownNonRendering ? "the intervening changes cannot affect the captured surface"
+      : "the intervening changes are outside the captured surface's imports and shared inputs";
+  } catch { return null; }
 }
 
 /** Classify the current working tree against a recorded QA boundary, with exact input evidence. */

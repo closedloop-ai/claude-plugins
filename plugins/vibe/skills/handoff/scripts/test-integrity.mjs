@@ -4,18 +4,18 @@
 // recomputes the candidates from the final diff, so prose cannot waive one.
 
 import { lineIndex } from "./line-index.mjs";
-import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isE2ePath, isTestFile, STORY_FILE } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createImportClosure, escapeRegExp } from "./source-imports.mjs";
+import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
 import { caseFilter, caseSpans, reportedAs, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
 import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
-const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
 const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist|toHaveProperty|toContain|toHaveBeenCalled)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
 const ABSENCE_MATCHER = /^\s*(?:\.\s*(?:resolves|rejects)\s*)?(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
@@ -463,78 +463,6 @@ function runnerAssertionAt(failure, actualLine, actualColumn, expectedPath, expe
   return true;
 }
 
-/** Storybook's instrumenter can map a matcher to the story object or helper call; a verified adjacent mutation restores identity. */
-function instrumentedStoryAssertion(failure, proof, source, receipt) {
-  // The edit is positioned against this story's source, so it must mutate this story file.
-  if (!STORY_FILE.test(proof.path) || !source || !receipt.mutationEditVerified || receipt.target !== proof.path) return false;
-  // Storybook's proxy stack has no assertion coordinate. A role query can
-  // target several scopes with the same role, so its proxy trace alone cannot
-  // establish which query executed. Require the runner's source coordinate.
-  if (/\bqueryByRole\s*\(/.test(proof.assertionLine)) return false;
-  const edit = receipt.mutationEdit;
-  const editStart = source.indexOf(edit.old);
-  let commonPrefix = 0;
-  while (commonPrefix < edit.old.length && commonPrefix < edit.new.length
-    && edit.old[commonPrefix] === edit.new[commonPrefix]) commonPrefix += 1;
-  const location = /:(\d+):(\d+)$/.exec(proof.assertionLocation);
-  if (!location) return false;
-  const assertionStart = source.split("\n").slice(0, Number(location[1]) - 1).join("\n").length
-    + (Number(location[1]) > 1 ? 1 : 0) + Number(location[2]) - 1;
-  if (editStart < 0 || editStart + commonPrefix >= assertionStart) return false;
-  // A failure before this assertion can have the same proxy matcher and even
-  // the same queried text. An inserted mutation must execute after every
-  // preceding same-matcher assertion in the enclosing play/helper block.
-  const matcher = [...proof.assertionLine.matchAll(/\.([A-Za-z][A-Za-z0-9]*)\s*\(/g)].at(-1)?.[1];
-  const insertion = editStart + commonPrefix;
-  const precedingMatcher = matcher && [...source.slice(0, assertionStart).matchAll(new RegExp(`\\.${matcher}\\s*\\(`, "g"))]
-    .at(-1);
-  if (precedingMatcher && insertion <= precedingMatcher.index) return false;
-  const queriedText = /\bqueryByText\(\s*([^)]+)\)/.exec(proof.assertionLine)?.[1]?.trim();
-  const directValue = /^expect\(\s*([A-Za-z_$][\w$]*)\s*\)/.exec(proof.assertionLine)?.[1];
-  if (queriedText && !edit.new.includes(queriedText) || directValue && !edit.new.includes(directValue)) return false;
-  // Any other same-matcher assertion that runs after the mutation in this block, or after a call to
-  // this candidate's helper, could be the one that failed; the instrumenter cannot tell them apart.
-  const ambiguity = matcher && {
-    query: assertionKey(/^expect\(\s*([^]*?)\)\s*\.(?:\s*not\s*\.)?\s*[A-Za-z]+\s*\([^)]*\)\s*;?$/.exec(proof.assertionLine)?.[1] ?? "", source),
-    variable: directValue,
-    inserted: edit.new.slice(commonPrefix, edit.new.length - commonSuffixLength(edit.old, edit.new, commonPrefix)),
-  };
-  const region = `${source.slice(insertion, assertionStart)}\n${source.slice(assertionStart + proof.assertionLine.length, blockEndAt(source, assertionStart))}`;
-  if (matcher && laterAssertionCouldFail(source, region, matcher, ambiguity)) return false;
-  const directMatcher = matcher && new RegExp(`^\\s*❯\\s+${matcher}\\s+[^\\n]+\\.stories\\.[cm]?[jt]sx?:\\d+:\\d+`, "m").test(failure);
-  const instrumentedMatcher = matcher && new RegExp(`^\\s*❯\\s+Proxy\\.${matcher}\\s+node_modules/`, "m").test(failure);
-  if ((!directMatcher && !instrumentedMatcher)
-    || !/^\s*FAIL\s+[^\n]+\.stories\.[cm]?[jt]sx?\s+>\s+\S/m.test(failure)
-    || !/Failed Tests\s+[1-9]\d*\b/.test(failure)) return false;
-  const line = Number(proof.assertionLocation.match(/:(\d+):\d+$/)?.[1]);
-  if (!Number.isInteger(line)) return false;
-  // A direct frame on another assertion's line means that assertion failed, not this candidate.
-  // With a Proxy instrumenter frame, the direct frame is the instrumenter's source map, which can
-  // land on an unrelated multiline assertion (the real runs seen so far all framed one line), so only
-  // a runner-owned frame is checked against other assertions' spans.
-  const frameLine = Number(new RegExp(`^\\s*❯\\s+${matcher}\\s+[^\\n]+\\.stories\\.[cm]?[jt]sx?:(\\d+):\\d+`, "m").exec(failure)?.[1]);
-  const runnerFrame = !new RegExp(`^\\s*❯\\s+Proxy\\.${matcher}\\s`, "m").test(failure);
-  if (Number.isInteger(frameLine) && frameLine !== line && (/\bexpect\s*\(/.test(source.split("\n")[frameLine - 1] ?? "")
-    || runnerFrame && parsedAssertions(source, [{ line: frameLine }]).some((other) => other.line !== line))) return false;
-  let story = null;
-  let helper = null;
-  const lineOf = lineIndex(source);
-  for (const declaration of source.matchAll(NAMED_DECLARATION)) {
-    if (lineOf(declaration.index) > line) break;
-    story = declaration[1] ?? null;
-    helper = declaration[2] ?? declaration[3] ?? null;
-  }
-  if (!story && helper) {
-    // A helper candidate runs inside its calling stories: each must name the run, and nothing a
-    // caller asserts after the call may share the ambiguity.
-    const callers = helperCallerStories(source, helper);
-    if (callers.some(({ after }) => matcher && laterAssertionCouldFail(source, after, matcher, ambiguity))) return false;
-    return callers.some(({ name }) => storyHeader(name).test(failure));
-  }
-  // The header names exactly this story, never a sibling whose name it prefixes.
-  return Boolean(story) && storyHeader(story).test(failure);
-}
-
 /** Derive the reporter identity from the case's enclosing literal suites at the assertion. */
 function reporterCaseNames(proof, source) {
   if (!source || STORY_FILE.test(proof.path)) return null;
@@ -552,15 +480,23 @@ function reporterCaseNames(proof, source) {
 }
 
 /** The first runner error must be the assertion itself. */
-function primaryRunnerAssertion(failure) {
+function primaryRunnerAssertion(failure, story = false) {
+  if (story) {
+    const first = /^[ \t]*\w*Error:[^\r\n]*/m.exec(failure);
+    if (!first) return -1;
+    if (/^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim())) return first.index;
+    // The instrumenter puts Jest DOM's matcher below its Storybook debug link.
+    return /^Error:[ \t]*\nClick to debug the error directly in Storybook: https?:\/\/\S+\n(?:[ \t]*\n)*expect\([^\r\n]+\)\.(?:not\.)?\w+\([^\r\n]*\)[ \t]*(?:\n|$)/.test(failure.slice(first.index).trimStart())
+      ? first.index : -1;
+  }
   const first = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):[^\r\n]*/m.exec(failure);
   return first && /^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim()) ? first.index : -1;
 }
 
 /** Bind the runner's failure frame to the proof, retaining both paths for a reported mismatch. */
-function framedAssertionFailure(failure, proof, source, receipt, readSource) {
+function framedAssertionFailure(failure, proof, source, readSource) {
   if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return { bound: false };
-  const firstError = primaryRunnerAssertion(failure);
+  const firstError = primaryRunnerAssertion(failure, STORY_FILE.test(proof.path));
   if (firstError < 0) return { bound: false };
   const runner = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     || /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure);
@@ -573,13 +509,33 @@ function framedAssertionFailure(failure, proof, source, receipt, readSource) {
   if (!pathMatch.bound) return { ...pathMatch, actualPath, expectedPath };
   // Only the runner's own failure frame binds the assertion; authored text that
   // merely names the coordinate is not proof.
-  return { bound: runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
-    || instrumentedStoryAssertion(failure, proof, source, receipt)) };
+  return { bound: runner && runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source) };
 }
 
 /** Bind exact Vitest case evidence, retaining the existing assertion-frame path for plain runner output. */
-function exactAssertionFailure(proof, source, receipt, readSource) {
+function exactAssertionFailure(proof, source, readSource) {
   const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
+  if (STORY_FILE.test(proof.path)) {
+    const name = proof.storyCase;
+    // A browser run can report a workspace story relative to its declared runner package.
+    const fromStorybook = (file) => {
+      if (!file.startsWith("../")) return file;
+      const routes = providerDataOr(sessionBinding(), "recipes", "changedTests", []);
+      const proven = routes.some(({ kind, directory }) => kind === "story-play" && safeProofPath(directory)
+        && path.posix.join(directory, file) === proof.path
+        && typeof readSource?.(path.posix.join(directory, "package.json")) === "string");
+      return proven ? proof.path : file;
+    };
+    const matches = report.cases.filter(row => row.status === "failed"
+      && (row.name === name || row.name.endsWith(` > ${name}`))
+      && diagnosticPathMatches(fromStorybook(row.file), proof.path, readSource).bound);
+    // A failed play can contain several assertions. Keep the assertion frame.
+    if (matches.length !== 1) return { bound: false };
+    const [row] = matches;
+    const file = fromStorybook(row.file);
+    const detail = row.detail?.replaceAll(`${row.file}:`, `${file}:`);
+    return framedAssertionFailure(`FAIL ${file} > ${row.name}\n${detail}`, proof, source, readSource);
+  }
   const identity = reporterCaseNames(proof, source);
   const expectedName = identity?.[report.json ? "json" : "text"];
   const matching = expectedName ? report.cases.filter(row => reportedAs(expectedName, row.name, identity)
@@ -593,12 +549,12 @@ function exactAssertionFailure(proof, source, receipt, readSource) {
       ? "the named Vitest case passed" : "the Vitest JSON does not identify one failed case with the target file and full name" };
   }
   if (!report.wrapped) {
-    const frame = framedAssertionFailure(report.text, proof, source, receipt, readSource);
+    const frame = framedAssertionFailure(report.text, proof, source, readSource);
     if (frame.bound || frame.actualPath) return frame;
   }
   if (targets.length === 1) {
     const { detail } = targets[0];
-    const frame = framedAssertionFailure(`FAIL ${targets[0].file} > ${targets[0].name}\n${detail}`, proof, source, receipt, readSource);
+    const frame = framedAssertionFailure(`FAIL ${targets[0].file} > ${targets[0].name}\n${detail}`, proof, source, readSource);
     if (frame.bound || frame.actualPath) return frame;
     // With no excerpt, the runner's exact failed case and assertion error carry the identity.
     if (!/^[ \t]*>?[ \t]*\d+[ \t]*\|/m.test(detail)
@@ -640,6 +596,9 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       || createHash("sha256").update(receipt.restoredOutput).digest("hex") !== proof.restoredOutputSha256) {
       throw new Error("receipt candidate, source, command, mutation or restored pass differs");
     }
+    if (STORY_FILE.test(proof.path) && (STORY_FILE.test(receipt.target) || isTestFile(receipt.target) && !/(?:^|\/)(?:__fixtures__|fixtures)\//.test(receipt.target))) {
+      throw new Error("a story play must mutate the component or a fixture it renders");
+    }
     let mutationEditVerified = false;
     if (readSource) {
       const targetSource = safeProofPath(receipt.target) ? readSource(receipt.target) : null;
@@ -650,7 +609,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       const edit = receipt.mutationEdit;
       if (!edit || typeof edit.old !== "string" || !edit.old
         || typeof edit.new !== "string" || edit.new === edit.old || targetSource.split(edit.old).length !== 2
-        || ((STORY_FILE.test(proof.path) || receipt.target === proof.path)
+        || (receipt.target === proof.path
           && (edit.old.match(/\n/g) ?? []).length !== (edit.new.match(/\n/g) ?? []).length)) {
         throw new Error("absence receipt needs verifiable mutation bytes via one edit and restored source bytes");
       }
@@ -661,14 +620,13 @@ function rawProofReceipt(proof, receiptDir, readSource) {
         // A literal edit: String#replace would expand $&, $', $` and $$ in the mutation text.
         const changed = targetSource.split(edit.old).join(edit.new);
         const candidateLine = Number(proof.assertionLocation?.match(/:(\d+):\d+$/)?.[1]);
-        const editLine = targetSource.slice(0, targetSource.indexOf(edit.old)).split("\n").length;
         const column = Number(proof.assertionLocation?.match(/:(\d+)$/)?.[1]);
         const assertionOffset = changed.split("\n").slice(0, candidateLine - 1).join("\n").length
           + (candidateLine > 1 ? 1 : 0) + column - 1;
         const stillAsserted = receipt.target !== proof.path || changed.slice(assertionOffset)
           .replace(/\s+/g, " ").startsWith(proof.assertionLine);
         if (createHash("sha256").update(changed).digest("hex") !== receipt.mutatedSha256
-          || STORY_FILE.test(proof.path) && Math.abs(editLine - candidateLine) > 4 || !stillAsserted) {
+          || !stillAsserted) {
           throw new Error("receipt mutation bytes do not bind the unchanged primary assertion and source");
         }
         mutationEditVerified = true;
@@ -679,7 +637,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       && !proof.mutationRun.assertionFailure.includes(`raw output SHA-256 ${outputHash}`)) {
       throw new Error("authored failure text is not bound to raw runner output");
     }
-    return { output: receipt.mutationOutput, mutationEditVerified, mutationEdit: receipt.mutationEdit, target: receipt.target, problems: [] };
+    return { output: receipt.mutationOutput, mutationEditVerified, mutationEdit: receipt.mutationEdit, storyCase: receipt.case, target: receipt.target, problems: [] };
   } catch (error) {
     return { output: null, problems: [`${label} raw runner receipt is invalid: ${error.message}`] };
   }
@@ -743,8 +701,8 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readCurren
         problems.push(`${label} assertion proof source could not be read to bind the assertion`);
       } else if (!receipt.problems.length) {
         const failure = exactAssertionFailure(receipt.output === null ? proof : {
-          ...proof, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
-        }, proofSource, receipt, readSource);
+          ...proof, storyCase: receipt.storyCase, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
+        }, proofSource, readSource);
         if (!failure.bound) {
           const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a declared workspace root nor a package root with a package.json` : "";
           problems.push(failure.actualPath
@@ -844,92 +802,6 @@ function executableSource(value) {
   return value.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1").replace(/\s+/g, "");
 }
 
-function commonSuffixLength(before, after, prefix) {
-  let length = 0;
-  while (length < before.length - prefix && length < after.length - prefix
-    && before[before.length - 1 - length] === after[after.length - 1 - length]) length += 1;
-  return length;
-}
-
-/** The text a query matches: a string literal's content in any quote style, or a regular expression. */
-function queryKey(expression) {
-  const literal = /^\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/.exec(expression);
-  if (literal) return { text: literal[2] };
-  const pattern = /^\s*\/((?:\\.|[^/\\])+)\/([a-z]*)/.exec(expression);
-  if (pattern) { try { return { regex: new RegExp(pattern[1], pattern[2].replace(/[gy]/g, "")) }; } catch { return undefined; } }
-  return undefined;
-}
-
-/**
- * Whether another same-matcher assertion that runs after the mutation could also see it, so an
- * instrumented failure cannot say which one failed: the same variable, a query equal to the candidate's or
- * found in the inserted text (directly or through a variable holding it), a composed `play`, or such an
- * assertion inside a helper this code calls.
- */
-function laterAssertionCouldFail(source, following, matcher, ambiguity, depth = 0) {
-  const { query, variable, inserted } = ambiguity;
-  if (/\.\s*play\s*\(/.test(following)) return true;
-  for (const later of following.matchAll(new RegExp(`\\bexpect(?:\\s*\\.\\s*soft)?\\s*\\(([^;]*?)\\)\\s*\\.\\s*(?:not\\s*\\.\\s*)?${matcher}\\s*\\(`, "g"))) {
-    const argument = later[1].trim();
-    if (variable && new RegExp(`^${escapeRegExp(variable)}(?![\\w$])`).test(argument)) return true;
-    // A query the gate cannot read from the source stays a known limit rather than a refusal
-    // (orchestrator ruling, 2026-11-09): refusing it would reject genuine proofs.
-    const key = assertionKey(argument, source);
-    if (!key) continue;
-    if (key.text !== undefined && (query?.text === key.text || inserted.includes(key.text))) return true;
-    if (key.regex && ((query?.text !== undefined && key.regex.test(query.text)) || key.regex.test(inserted))) return true;
-    if (key.selector !== undefined && (query?.selector === key.selector
-      || selectorTokens(key.selector).some((token) => inserted.includes(token)))) return true;
-  }
-  for (const call of following.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
-    const name = escapeRegExp(call[1]);
-    const helper = new RegExp(`(?:function\\s+${name}\\s*\\(|(?:const|let|var)\\s+${name}\\s*=\\s*(?:async\\s*)?(?:function\\b|\\(|[A-Za-z_$][\\w$]*\\s*=>))`).exec(source);
-    if (!helper) continue;
-    const open = source.indexOf("{", helper.index);
-    const close = open < 0 ? -1 : matchingBrace(source, open);
-    // A called helper is ambiguous only when one of its own assertions could see this mutation.
-    if (close > open && depth < 2 && laterAssertionCouldFail(source, source.slice(open, close), matcher, ambiguity, depth + 1)) return true;
-  }
-  return false;
-}
-
-const ARROW_HELPER = String.raw`^(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`;
-const DECLARATION = new RegExp(String.raw`^\s*(?:export\s+const\s|(?:export\s+)?(?:async\s+)?function\s)|${ARROW_HELPER}`, "m");
-// A story export, a function helper or a top-level arrow helper, capturing the story or helper name.
-const NAMED_DECLARATION = new RegExp(String.raw`^\s*(?:export\s+const\s+([A-Z][\w$]*)|(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*))|${ARROW_HELPER}`, "gm");
-
-/** Where the top-level declaration holding `offset` ends: the next declaration, or the file end. */
-function blockEndAt(source, offset) {
-  const next = source.slice(offset + 1).search(DECLARATION);
-  return next < 0 ? source.length : offset + 1 + next;
-}
-
-/** The runner header that names exactly this story, never a sibling whose name it prefixes. */
-function storyHeader(story) {
-  const spaced = escapeRegExp(story.replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
-  return new RegExp(`^\\s*FAIL\\s+[^\\n]+\\.stories\\.[cm]?[jt]sx?\\s+>\\s+${spaced}\\s*(?:>|$)`, "m");
-}
-
-/** Stories that run a helper, directly or through one other helper, with the code each runs after the call. */
-function helperCallerStories(source, helper) {
-  const callers = [];
-  const visit = (name, depth) => {
-    for (const call of source.matchAll(new RegExp(`\\b${escapeRegExp(name)}\\s*\\(`, "g"))) {
-      const before = source.slice(0, call.index);
-      // The helper's own definition is not a call.
-      if (/(?:\bfunction|\bconst|\blet)\s+$/.test(before)) continue;
-      const owner = [...before.matchAll(NAMED_DECLARATION)].at(-1);
-      if (!owner) continue;
-      const after = source.slice(call.index + call[0].length, blockEndAt(source, call.index));
-      const ownerHelper = owner[2] ?? owner[3];
-      if (owner[1]) callers.push({ name: owner[1], after });
-      else if (ownerHelper && ownerHelper !== name && depth < 1) visit(ownerHelper, depth + 1);
-    }
-  };
-  visit(helper, 0);
-  return callers;
-}
-
 /**
  * A count that PC-2 exempts: it names a busy or loading state and negates none, so a filter that
  * excludes busy or loading items (any negation form) and a word in a comment keep the layout check.
@@ -939,33 +811,6 @@ function busyStateCount(text) {
     // A variable merely named loading or busy is not a busy state; strings, option keys and properties are.
     .replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|(?<![.\w$-])(?:is)?(?:loading|busy)(?![\w$-])(?!\s*:)/gi, (match, quote) => quote ? match : "");
   return BUSY_STATE.test(code) && !NOT_BUSY.test(code) && !BUSY_NEGATION.test(code);
-}
-
-/**
- * What an assertion queries, read from the source alone: a testing-library query's literal, regular
- * expression or string constant, or a `querySelector` selector, through a variable that holds the query.
- * Undefined when the gate cannot tell.
- */
-function assertionKey(argument, source) {
-  let expression = argument.trim();
-  const held = /^[A-Za-z_$][\w$]*$/.test(expression)
-    && new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(expression)}\\s*=\\s*([^;]+)`).exec(source);
-  if (held) expression = held[1].trim();
-  const call = /\b(?:query|get|find)(?:All)?By[A-Za-z]+\(\s*([^)]*)/.exec(expression);
-  if (call) {
-    const literal = queryKey(call[1]);
-    if (literal) return literal;
-    const constant = /^([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(call[1].trim());
-    const value = constant && new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(constant[1])}\\s*=\\s*(["'\`][^\\n]*?["'\`])\\s*;`).exec(source);
-    return value ? queryKey(value[1]) : undefined;
-  }
-  const selector = /\.querySelector(?:All)?\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/.exec(expression);
-  return selector ? { selector: selector[2] } : undefined;
-}
-
-/** The attribute, class and id names a selector depends on. */
-function selectorTokens(selector) {
-  return [...selector.matchAll(/[A-Za-z][\w-]*/g)].map((match) => match[0]).filter((token) => token.length > 2);
 }
 
 /** Whether positive parsed assertions cover the whole line, so a `.not.toBeNull()` alone is not read as absence (PC-2). */

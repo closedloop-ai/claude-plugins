@@ -62,6 +62,10 @@ function renderValidatedComment(evidence, worktree, options, publishedHead) {
   if (ruled.length) {
     lines.push("", `Not run under targeted-tests ruling ${ruling} (${evidence.targetedTestsRuling.source}): ${ruled.map((run) => `\`${run.path ?? run.lane}\``).join(", ")}.`);
   }
+  const leftProofs = ruled.filter(run => run.proof === "left-to-ci" && (capability.unavailableSpecs ?? []).includes(run.path));
+  if (leftProofs.length) {
+    lines.push("", `Desktop mutation proof left to CI under ${ruling}. ${leftProofs.map(run => `\`${tableCell(run.path)}\``).join(", ")}.`);
+  }
   if ((capability.unavailableSpecs ?? []).length) lines.push("", `Left for CI: ${capability.unavailableSpecs.map((spec) => `\`${spec}\``).join(", ")} via ${(capability.ciCoverage ?? []).join(", ")}.`);
   if ((capability.notRunLocally ?? []).length) lines.push("", `Host-incompatible visual baselines left for CI: ${capability.notRunLocally.map((spec) => `\`${spec}\``).join(", ")}.`);
   if (worktree) lines.push("", commitLaneList(worktree, { matches: evidence.targetedInventory.laneReport.matches, runs: [...(evidence.runs ?? []), ...(evidence.testRuns ?? [])] }).trimEnd());

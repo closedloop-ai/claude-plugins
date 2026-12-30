@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { captureSessionProcessIdentities, stopSessionProcesses } from "./session-processes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { recordSessionChild } from "../../../hooks/kill-guard.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -31,6 +32,10 @@ export async function startVerifyStorybook(worktree, port, { staticDir } = {}) {
   if (existsSync(file)) throw new Error("This verifier port already has a private process record; stop or reconcile it first.");
   const log = path.join(path.dirname(file), `vibe-verify-storybook-${port}.log`);
   const fd = openSync(log, "a", 0o600);
+  const startupError = (message) => {
+    const tail = readFileSync(log, "utf8").trimEnd().split("\n").slice(-12).join("\n");
+    return new Error(tail ? `${message}\n${tail}` : message);
+  };
   let child;
   try {
     const command = served ? process.execPath : "pnpm";
@@ -41,11 +46,14 @@ export async function startVerifyStorybook(worktree, port, { staticDir } = {}) {
       cwd: path.join(root, "apps", "storybook"), detached: true, stdio: ["ignore", fd, fd],
     });
     child.on("error", () => {});
-    if (!child.pid) throw new Error("Storybook did not start; no process was recorded.");
+    if (!child.pid || !recordSessionChild(child.pid, root)) {
+      throw startupError("Storybook did not start; no process was recorded.");
+    }
     // pnpm's shell shim may exec into node after spawn. Wait for that command
     // transition before taking the immutable birth and command witness.
     await new Promise((resolve) => setTimeout(resolve, 500));
     for (let attempt = 0; attempt < 40; attempt++) {
+      if (child.exitCode !== null || child.signalCode !== null) throw startupError("Storybook exited before it became ready.");
       const stack = captureSessionProcessIdentities(root, { storybookPid: child.pid });
       if (stack.storybookIdentity) {
         const record = { worktree: root, port, stack, log, ...(served ? { staticDir: served } : {}) };
@@ -57,7 +65,7 @@ export async function startVerifyStorybook(worktree, port, { staticDir } = {}) {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error("New Storybook process has no verified birth identity; it was not registered.");
+    throw startupError("New Storybook process has no verified birth identity; it was not registered.");
   } catch (error) {
     if (child && child.exitCode === null) child.kill("SIGTERM");
     throw error;

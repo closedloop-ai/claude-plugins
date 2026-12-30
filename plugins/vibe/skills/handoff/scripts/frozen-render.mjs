@@ -70,7 +70,7 @@
 import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
 import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -256,26 +256,35 @@ export class FrozenSlotBusy extends Error {}
  */
 export async function rebuildStatics(worktrees, { run = runOwnedCommand, env = process.env, storyFiles = null, fleetDir, worktree = worktrees.at(-1), signal } = {}) {
   const slots = frozenHeavySlots(env, fleetDir, worktree);
-  const jobs = worktrees.map((worktree) => {
+  const slotRoot = machineSlotLockDir(env);
+  mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
+  const scratch = mkdtempSync(path.join(slotRoot, "vibe-storybook-build-"));
+  try {
+    await rebuildInScratch(scratch, slots, worktrees, { run, env, storyFiles, signal });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Keep the build working directory on the checkout so relative imports and CSS source discovery stay stable. */
+async function rebuildInScratch(scratch, slots, worktrees, { run, env, storyFiles, signal }) {
+  const jobs = worktrees.map((worktree, index) => {
     const storybook = path.join(worktree, "apps", "storybook");
     const output = path.join(storybook, "storybook-static");
-    const token = randomUUID();
+    const jobDir = path.join(scratch, String(index));
+    mkdirSync(jobDir);
     const present = storyFiles?.filter((file) => existsSync(path.join(worktree, file))) ?? [];
-    return { worktree, storybook, output, token, present, staging: `${output}.vibe-build-${token}`, previous: `${output}.vibe-previous-${token}`,
-      configDir: present.length ? writeSubsetConfig(worktree, present, token) : null };
+    return { worktree, storybook, output, present, staging: path.join(jobDir, "build"), previous: path.join(jobDir, "previous"),
+      configDir: present.length ? writeSubsetConfig(worktree, present, null, path.join(jobDir, ".storybook")) : null };
   });
   const buildArgs = (job) => ["exec", "storybook", "build", ...(job.configDir ? ["--config-dir", job.configDir] : []), "--output-dir", job.staging];
   const label = `frozen-render ${worktrees.map((worktree) => path.basename(worktree)).join(" ")}`;
   const admission = [SLOT_LOCK, "--slots", slots, "--wait-seconds", SLOT_WAIT_SECONDS, "heavy", label];
-  let result, logs;
+  let result;
   const descriptors = [];
   let diagnostics = {};
   try {
-    // Keep short-lived build streams in the same owned state root as the build slot.
-    const slotRoot = machineSlotLockDir(env);
-    mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
-    logs = mkdtempSync(path.join(slotRoot, "vibe-storybook-build-"));
-    for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
+    for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(scratch, channel), "wx+", 0o600));
     const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors], ...(signal ? { signal } : {}) };
     result = jobs.length === 1
       ? await run("bash", [...admission, process.execPath, RUN_BOUNDED, BUILD_SECONDS, "pnpm", ...buildArgs(jobs[0])],
@@ -289,11 +298,8 @@ export async function rebuildStatics(worktrees, { run = runOwnedCommand, env = p
     result = { error };
   } finally {
     for (const fd of descriptors) closeSync(fd);
-    if (logs) rmSync(logs, { recursive: true, force: true });
-    for (const job of jobs) if (job.configDir) rmSync(job.configDir, { recursive: true, force: true });
   }
   if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
-    for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
     signal?.throwIfAborted();
     if (result.status === 75 && diagnostics.stderr?.includes("slot-lock: admission deadline exceeded for heavy")) {
       throw new FrozenSlotBusy("the Storybook build is waiting for a heavy slot; retry when one is free");
@@ -313,9 +319,9 @@ export async function rebuildStatics(worktrees, { run = runOwnedCommand, env = p
   // build does not hold would then fail the same way on both sides and pass.
   const unindexed = jobs.filter((job) => job.configDir).flatMap((job) => subsetFilesMissing(job).map((file) => `${file} (${path.basename(job.worktree)})`));
   if (unindexed.length) {
-    for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
     throw new Error(`Storybook subset build did not index ${unindexed.join(", ")}`);
   }
+  signal?.throwIfAborted();
   for (const job of jobs) installStaticBuild(job);
 }
 

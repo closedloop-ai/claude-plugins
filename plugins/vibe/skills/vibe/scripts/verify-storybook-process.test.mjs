@@ -97,4 +97,10 @@ test("a verifier starts Storybook with a birth witness and stops only that recor
   assert.equal(stopped.status, 0, JSON.stringify(stopped.json));
   assert.equal(stopped.json.results[0].result, "stopped");
   assert.equal(processInfo(pid), null);
+
+  writeFileSync(fakePnpm, "#!/bin/sh\necho 'preview config failed to load' >&2\nexit 1\n");
+  const failed = runNode(SCRIPT, ["start", "--worktree", worktree, "--port", "6120"], fixture.home,
+    { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(failed.status, 1);
+  assert.match(JSON.stringify(failed.json), /preview config failed to load/);
 });

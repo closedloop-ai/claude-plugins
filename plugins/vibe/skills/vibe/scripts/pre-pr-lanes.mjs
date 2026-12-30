@@ -122,6 +122,7 @@ import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mj
 // (a read-only reviewer sandbox), is refused `run`, `witness` and `record` with a message naming
 // the writer; its `check` writes nothing and prints `RECORDS-LEFT-TO-WRITER`.
 
+import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
 import { comparisonRef, fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
@@ -709,7 +710,7 @@ function withStoryTypecheck(values, lanes) {
 }
 
 /** Surface PR jobs whose committed commands are outside the lane report and its witnessed runs. */
-function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
+function adviseAdditionalPrChecks(values, selected, witnessedRecords, targeted) {
   const { worktree } = values;
   const { head } = selected.source;
   let base;
@@ -721,7 +722,11 @@ function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
       && (record.result === "pass" || verifiedMainFailureEvidence(record)))
       .map(record => ({ command: record.command, commit: record.head, status: "passed" }));
     const targetedInventory = { laneReport: { source: selected.workflowSource } };
-    const problems = pathWorkflowProblems({ runs, targetedInventory }, changed, workflowsAt(worktree, head), head, { includeUnfiltered: true });
+    const ruled = witnessedRecords.filter(record => record.result === "not-run" && record.ruling === targeted.id
+      && record.rulingSelection?.branch === targeted.selection?.branch);
+    runs.push(...ruled.map(record => ({ command: record.command, status: "not-run", ruling: record.ruling, reason: record.reason })));
+    const problems = pathWorkflowProblems({ runs, targetedInventory }, changed, workflowsAt(worktree, head), head,
+      { includeUnfiltered: true, rulingId: targeted.id });
     if (problems.length) policyAdvisory({ code: "PR_WORKFLOW_CHECKS_UNVERIFIED", worktree,
       found: problems.join("; "), suggest: "Review the named PR workflow jobs and record the applicable checks on the candidate commit" });
   } catch (error) {
@@ -1087,8 +1092,8 @@ async function main(argv) {
         process.stdout.write(`WITNESS-MISMATCH-LANE ${record.command} (${problem})\n`);
       }
       const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
-      adviseAdditionalPrChecks(values, selected, witnessedRecords);
-      const targeted = targetedLaneDecision(values, named);
+      const targeted = targetedLaneDecision(values, named, records);
+      adviseAdditionalPrChecks(values, selected, witnessedRecords, targeted);
       const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected, undefined,
         (warning) => process.stdout.write(`${warning}\n`));
       const targetedRunLanes = targetedRuns.map((item) => item.lane);
@@ -1097,7 +1102,7 @@ async function main(argv) {
       const notRun = left.map((item) => item.lane);
       const lanes = named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane) && !notRun.includes(lane));
       for (const lane of named.filter((lane) => skip?.test(lane))) process.stdout.write(`SKIPPED-LANE ${lane} (${skipRuling})\n`);
-      for (const lane of targeted.left) process.stdout.write(`RULED-LANE ${lane} (${targeted.id}, ${targeted.source}: outside the diff-targeted lane set)\n`);
+      for (const lane of targeted.left) process.stdout.write(`RULED-LANE ${lane} (${targeted.id}, ${targeted.source}: left to CI)\n`);
       for (const { lane, specs } of targetedRuns) process.stdout.write(`TARGETED-LANE ${lane} (${specs.length} specs)\n`);
       const ofScope = records.filter((record) => named.includes(record.command) && sameSelection(record, selected));
       for (const record of ofScope.filter((item) => !unwitnessed.has(item) && item.result === "env-skip" && item.envSkip?.timedOut?.length > 0)) {
@@ -1118,7 +1123,7 @@ async function main(argv) {
         const kept = records.filter((record) => !(replaced.includes(record.command) && sameSelection(record, selected)));
         const at = new Date().toISOString();
         const ruled = targeted.left.map((lane) => ({ command: lane, head, source: selected.source, laneKey: selected.laneKey,
-          result: "not-run", ruling: targeted.id, rulingSource: targeted.source, reason: "outside the diff-targeted lane set", at }));
+          result: "not-run", ruling: targeted.id, rulingSource: targeted.source, rulingSelection: targeted.selection, reason: "left to CI", at }));
         storeRecords(values, [...kept, ...left.map(({ lane, ...limitation }) => ({ command: lane, head, source: selected.source,
           laneKey: selected.laneKey, result: "not-run", ...limitation, at })), ...ruled]);
         for (const { lane, reason, engineeringCredential } of left) {
@@ -1238,9 +1243,15 @@ export function commitLaneList(worktree, { report, impact, matches, runs = [], .
   }, undefined) ?? renderLaneList({ head, groups: [], notes });
 }
 
-function targetedLaneDecision(values, lanes) {
+function targetedLaneDecision(values, lanes, records) {
   const keys = ["targeted", "targeted-ruling-id", "targeted-ruling-source"];
-  if (keys.every((key) => values[key] === undefined)) return { left: [], id: null, source: null };
+  const branch = readSessionRecord(values.worktree)?.branch;
+  const prior = branch && records.findLast((record) => record.rulingSelection?.branch === branch)?.rulingSelection;
+  if (keys.every((key) => values[key] === undefined)) {
+    if (!prior) return { left: [], id: null, source: null };
+    values = { ...values, ...prior.options,
+      ticket: values.ticket ?? prior.options.ticket, rulings: values.rulings ?? prior.options.rulings };
+  }
   const useFullSelection = (found) => {
     policyAdvisory({ code: "LANE_TARGETED_RULING_UNVERIFIED", worktree: values.worktree, found,
       suggest: "use the full lane selection or cite a current dated ruling that covers the targeted lanes" });
@@ -1249,15 +1260,17 @@ function targetedLaneDecision(values, lanes) {
   if (keys.some((key) => values[key] === undefined)) return useFullSelection("--targeted needs --targeted-ruling-id and --targeted-ruling-source");
   const source = values["targeted-ruling-source"];
   const evidence = { targetedTestsRuling: { id: values["targeted-ruling-id"], source } };
-  const verified = targetedTestsRuling(evidence, {
-    ticketText: values.ticket ? readFileSync(values.ticket, "utf8") : undefined,
-    rulingsText: values.rulings ? readFileSync(values.rulings, "utf8") : undefined,
-  });
-  if (verified.problems.length) return useFullSelection(verified.problems.join("; "));
+  const file = values[source];
+  let text;
+  try { if (file) text = readFileSync(file, "utf8"); } catch (error) { return useFullSelection(error.message); }
+  const verified = targetedTestsRuling(evidence, { [source === "ticket" ? "ticketText" : "rulingsText"]: text });
+  if (!verified.id) return useFullSelection(verified.problems.join("; ") || "the recorded ruling does not authorize a targeted lane selection");
   const pattern = new RegExp(values.targeted, "i");
   const kept = lanes.filter((lane) => pattern.test(lane));
   if (kept.length === 0) return useFullSelection("--targeted matched no lane named by the diff");
-  return { left: lanes.filter((lane) => !kept.includes(lane)), id: verified.id, source };
+  const selection = branch ? { branch, options: { ...Object.fromEntries(keys.map(key => [key, values[key]])),
+    [source]: path.resolve(file) } } : undefined;
+  return { left: lanes.filter((lane) => !kept.includes(lane)), id: verified.id, source, selection };
 }
 
 if (isEntryPoint(import.meta.url)) {

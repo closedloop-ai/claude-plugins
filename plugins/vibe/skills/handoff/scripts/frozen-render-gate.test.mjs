@@ -451,3 +451,25 @@ test("frozen comparisons pin the merge base by default even when verified main h
   assert.equal(frozenComparisonBase(checkout, undefined, read), baseSha);
   assert.equal(frozenComparisonBase(checkout, main, read), main);
 });
+
+test("only retirement on the comparison base skips the frozen check", async t => {
+  const { checkout, baseSha } = run(t, { base: BASE_FILES, commit: true, head: {
+    [COMPONENT]: "export const First = 2;\n",
+    ".vibe/frozen-render.json": '{"retired":true}\n',
+  } });
+  const options = { repo: checkout, base: baseSha };
+  const branch = await frozenGate(options, { layout: () => ({ problem: "fixture layout required" }) });
+  assert.equal(branch.exitCode, GateExit.Error);
+  const frozen = result => result.blocking.some(({ rule }) => rule === "frozen-render");
+  assert.ok(frozen(runDiffRules({ worktree: checkout, base: baseSha, isFrozenStory })));
+
+  const retiredBase = git(checkout, ["rev-parse", "HEAD"], fixture.home);
+  writeFileSync(path.join(checkout, COMPONENT), "export const First = 3;\n");
+  const result = await frozenGate({ ...options, base: retiredBase }, {
+    layout: () => assert.fail("does not need a rendering layout"),
+    prepare: () => assert.fail("does not need a base checkout"),
+  });
+  assert.equal(result.exitCode, GateExit.Pass);
+  assert.match(result.line, /FROZEN RETIRED/);
+  assert.equal(frozen(runDiffRules({ worktree: checkout, base: retiredBase, isFrozenStory })), false);
+});

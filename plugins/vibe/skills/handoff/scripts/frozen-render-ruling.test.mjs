@@ -3,12 +3,16 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { createEnvCtl } from "../../vibe/scripts/env-ctl.mjs";
+import { inventoryGateProblem } from "./handoff-gate.mjs";
+import { desktopProofLeftByRuling } from "./targeted-tests-ruling.mjs";
+import { evidenceProblems } from "./pr-facts.mjs";
 import { frozenInputs, frozenStoryIds } from "./frozen-render.mjs";
 import { bindProviderInProcess, git, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 import { HERE, INVENTORY, SESSIONS, setup } from "./handoff-inventory-test-support.mjs";
 import { fixtureGateOverride } from "../../../lib/handoff/scripts/gate-override-test-fixture.mjs";
 
-test("ISS-14387 frozen render can be left not run on a scoped, ruled follow-up to an open PR", (t) => {
+test("a designer can reach their first draft with a frozen skip and a preexisting failing play", (t) => {
   const component = "packages/design-system/components/cell.tsx";
   const story = "apps/storybook/stories/cell.stories.tsx";
   const { root, worktree, home } = setup(t, "ruled-frozen", {
@@ -19,65 +23,82 @@ export const Default = {};
 `,
   });
   const command = (...args) => git(worktree, args, home).trim();
+  const original = command("rev-parse", "HEAD");
   const write = (file, value) => writeFileSync(path.join(worktree, file), value);
-  write("README.md", "Original published change.\n");
-  command("commit", "-qam", "initial PR");
-  const published = command("rev-parse", "HEAD");
-  const branch = command("branch", "--show-current");
-  const sessionPath = path.join(command("rev-parse", "--absolute-git-dir"), "vibe-session.json");
-  const session = JSON.parse(readFileSync(sessionPath, "utf8"));
-  writeFileSync(sessionPath, JSON.stringify({ ...session, pullRequest: { repo: "closedloop-ai/symphony-alpha", number: 17, head: published } }));
   write(component, "export const Cell = () => 'new';\n");
-  command("commit", "-qam", "follow-up");
+  command("commit", "-qam", "adjust cell");
   const commit = command("rev-parse", "HEAD");
-  const bin = path.join(root, "bin");
-  mkdirSync(bin, { recursive: true });
-  const reply = (state) => {
-    const fixture = JSON.stringify({ number: 17, state, headRefName: branch, headRefOid: commit, baseRefName: "main", isCrossRepository: false });
-    writeFileSync(path.join(bin, "gh"), `#!/bin/sh
-case "$1 $2 $3" in
-  "pr view 17") printf '%s\n' '${fixture}' ;;
-  *) exit 1 ;;
-esac
-`, { mode: 0o755 });
-  };
-  reply("OPEN");
   const evidenceFile = (name, content) => {
     const file = path.join(root, name);
     writeFileSync(file, content);
     return file;
   };
-  const reason = "Run targeted tests on the follow-up";
-  const body = evidenceFile("body.md", "## Summary\nAdjust the cell.\n\n## Test plan\n- Component tests passed.\n");
-  const ruling = evidenceFile("rulings.md", "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n\nFrozen render: not run.\n");
+  const body = evidenceFile("body.md", "## Summary\nAdjust the cell.\n\n## Test plan\nDesktop E2E not run. Desktop mutation proof left to CI.\n");
+  const decision = "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests. Skip the v1.0 story check and continue.\n";
+  const ruling = evidenceFile("rulings.md", decision);
   const prs = evidenceFile("prs.json", "[]");
-  const row = { status: "not-run", commit, ruling: "R-TARGETED-TESTS", reason, storyFiles: [story] };
-  const inventory = (frozenRender) => {
-    const runs = evidenceFile("runs.json", JSON.stringify({ frozenRender, targetedTestsRuling: { id: row.ruling, source: "rulings" } }));
+  const row = { status: "not-run", commit: original, ruling: "R-TARGETED-TESTS", reason: "Operator skipped the frozen check" };
+  const inventory = () => {
+    const runs = evidenceFile("runs.json", JSON.stringify({ frozenRender: row, targetedTestsRuling: { id: row.ruling, source: "rulings" } }));
     return runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--body", body,
-      "--runs", runs, "--commit", commit, "--prs-json", prs, "--rulings", ruling], home,
-    { PATH: `${bin}${path.delimiter}${process.env.PATH}` }).json.diffRules;
+      "--runs", runs, "--commit", commit, "--prs-json", prs, "--rulings", ruling], home).json.diffRules;
   };
-
-  const scoped = inventory(row);
+  const scoped = inventory();
   assert.ok(!scoped.blocking.some(({ rule }) => rule === "frozen-render"), JSON.stringify(scoped));
   assert.deepEqual(scoped.frozenRenderDisposition, {
     status: "not-run", commit, ruling: row.ruling, storyFiles: [story],
-    disclosure: `Frozen render: not run under ${row.ruling} (${reason}).`,
+    disclosure: `Frozen render: not run under ${row.ruling} (${row.reason}).`,
   });
-  const stale = inventory({ ...row, commit: published });
-  assert.ok(stale.blocking.some(({ rule }) => rule === "frozen-render"));
-  assert.match(stale.frozenRenderDisposition.problem, /clean published commit/);
-  const wrongScope = inventory({ ...row, storyFiles: [component] });
-  assert.match(wrongScope.frozenRenderDisposition.problem, /exact affected story files/);
+
+  const failures = [{ id: "cell--default", assertion: "existing fixture missing" }];
+  const playRun = { lane: "storybook-plays", status: "main-preexisting", commit, mainSha: original,
+    command: "storybook play", outcome: "same failure on base", failures, mainFailures: failures,
+    playVerdicts: [{ storyId: "cell--default", verdict: "FAIL", assertion: failures[0].assertion }] };
+  const rows = [playRun, { lane: "web-host", status: "passed", commit, command: "web", outcome: "passed" },
+    { lane: "desktop-host", status: "not-run", commit: original, ruling: row.ruling, command: "desktop", reason: "left to CI" }];
+  const checks = runs => evidenceProblems({ touchFlows: [], touchFlowsReason: "no touch flows", runs },
+    [component, story], commit, null, row.ruling);
+  const desktopPrefix = "apps/desktop/test/e2e/";
+  const spec = desktopPrefix + "cell.spec.ts";
+  const desktop = { e2eCapability: { unavailableSpecs: [spec] }, testRuns: [
+    { path: spec, status: "not-run", ciOwner: "Desktop CI", ruling: row.ruling, reason: "no Desktop host", proof: "left-to-ci" },
+  ] };
+  let draftCalls = 0;
+  const open = runs => {
+    const problems = checks(runs);
+    const frozenPass = !inventory().blocking.some(finding => finding.rule === "frozen-render");
+    const proofDeferred = desktopProofLeftByRuling(desktop, desktopPrefix, row.ruling, spec);
+    const passed = problems.length === 0 && proofDeferred;
+    const gate = inventoryGateProblem({ ok: frozenPass && passed, blocking: { prBody: true, prEvidence: passed, diffRulesClear: frozenPass } });
+    if (gate) return { error: [gate, ...problems].join("\n") };
+    const result = (stdout) => ({ status: 0, stdout, stderr: "" });
+    const ctl = createEnvCtl({ repo: "example/repo",
+      run: (_command, args) => {
+        const line = args.join(" ");
+        if (line.includes("ls-remote")) return result(line.includes("refs/heads/main") ? original : commit);
+        if (line.includes("symbolic-ref")) return result("refs/remotes/origin/main");
+        if (line.includes("pr list")) return result("[]");
+        if (line.includes("pr-preflight.mjs") || line.includes("database-publication.mjs") || line.includes("vibe-sessions.mjs")) return result('{"ok":true}');
+        if (line.includes("pr create")) {
+          assert.ok(args.includes("--draft"));
+          draftCalls += 1;
+          return result("https://github.com/example/repo/pull/1");
+        }
+        return result("");
+      } });
+    return ctl.openPullRequest({ worktree, branch: command("branch", "--show-current"), commit, title: "Adjust the cell", bodyFile: body, draft: true });
+  };
+  assert.deepEqual(open(rows), { status: "DONE", created: true, url: "https://github.com/example/repo/pull/1" });
+  const branchOnly = [{ ...playRun, mainFailures: [{ ...failures[0], assertion: "another failure" }] }, ...rows.slice(1)];
+  assert.match(open(branchOnly).error, /storybook-plays: cell--default is FAIL/);
+  assert.match(evidenceProblems({ touchFlows: [], touchFlowsReason: "no touch flows", runs: branchOnly },
+    [component], commit, null, row.ruling).join("\n"), /storybook-plays: cell--default is FAIL/);
+  assert.equal(draftCalls, 1);
+
   writeFileSync(ruling, "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n");
-  const silentRuling = inventory(row);
-  assert.match(silentRuling.frozenRenderDisposition.problem, /does not explicitly state/);
-  writeFileSync(ruling, "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n\nFrozen render: not run.\n");
-  reply("CLOSED");
-  const closed = inventory(row);
-  assert.ok(closed.blocking.some(({ rule }) => rule === "frozen-render"));
-  assert.match(closed.frozenRenderDisposition.problem, /open PR/);
+  assert.match(inventory().frozenRenderDisposition.problem, /Skip the frozen story check/);
+  writeFileSync(ruling, decision + "\nThe ruling is withdrawn.\n");
+  assert.match(inventory().frozenRenderDisposition.problem, /withdrawn/);
 });
 
 bindProviderInProcess(after);

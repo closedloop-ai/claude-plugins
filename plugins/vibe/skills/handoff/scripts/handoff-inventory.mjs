@@ -142,7 +142,6 @@ const { assertVibeCreatedWorktree, readSessionRecord, sessionRecordPath } = awai
 const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
-const { codeHost } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { applyInventoryRuleOverrides } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -466,8 +465,7 @@ const result = withStableSource(worktree, (source) => {
       citationExists(row.producer) && citationExists(row.consumer));
   }
 
-  // Read the ruling and live PR outside the inventory cache. Neither a stale
-  // ruling nor an overlap fixture can authorize skipping work on a new head.
+  // Re-read the operator ruling so a withdrawal takes effect on the next check.
   function frozenRenderDisposition(storyFiles) {
     const row = inputs.runs?.frozenRender;
     if (values.phase !== "pull-request" || !storyFiles?.length || !row) return undefined;
@@ -482,38 +480,14 @@ const result = withStableSource(worktree, (source) => {
     const { id, problems } = targetedTestsRuling(inputs.runs, {
       ticketText: inputs.tickets.join("\n"), rulingsText: inputs.rulings, frozenRender: true,
     });
-    if (!id) return problem(problems[0] ?? "Frozen render needs an explicit operator ruling");
-    if (values.commit !== source.head || !leftByRuling(row, id, source.head) ||
+    if (!id) return problem(problems[0] ?? "Frozen render needs a recorded operator ruling. An accepted decision line is: Skip the frozen story check.");
+    if (values.commit !== source.head || !leftByRuling(row, id) ||
       git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])) {
       return problem("Frozen render needs a not-run row with a reason and ruling at the clean published commit");
     }
-    const ruledFiles = new Set(Array.isArray(row.storyFiles) ? row.storyFiles : []);
-    if (ruledFiles.size !== storyFiles.length || ruledFiles.size !== row.storyFiles?.length ||
-      !storyFiles.every(file => ruledFiles.has(file))) {
-      return problem("Frozen render ruling row must list the exact affected story files");
-    }
     if (/\r|\n/.test(row.reason)) return problem("Frozen render needs a one-line reason");
     const disclosure = `Frozen render: not run under ${id} (${row.reason.trim()}).`;
-    const pr = record?.pullRequest;
-    try {
-      if (pr && record.branch === branch && Number.isSafeInteger(pr.number) && pr.number > 0 &&
-        /^[a-f0-9]{40}$/.test(pr.head) && pr.head !== source.head) {
-        const host = codeHost({ worktree });
-        if (host.repository === pr.repo) {
-          const live = host.pullRequest(pr.number, "number,state,headRefName,headRefOid,baseRefName,isCrossRepository");
-          if (live.number === pr.number && live.state === "OPEN" && live.headRefName === branch &&
-            live.baseRefName === getComparison().branch && live.isCrossRepository !== true &&
-            /^[a-f0-9]{40}$/.test(live.headRefOid)) {
-            git(["merge-base", "--is-ancestor", pr.head, live.headRefOid]);
-            git(["merge-base", "--is-ancestor", live.headRefOid, source.head]);
-            return { status: row.status, commit: row.commit, ruling: id, storyFiles, disclosure };
-          }
-        }
-      }
-    } catch {
-      return problem("Could not verify the session's open PR and its head ancestry");
-    }
-    return problem("Frozen render ruling applies to a follow-up of the session's open PR");
+    return { status: row.status, commit: source.head, ruling: id, storyFiles, disclosure };
   }
 
   /** Run Git. A slow remote lookup gets a few bounded attempts; any other failure, and the last timeout, reaches the caller. */

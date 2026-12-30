@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -83,6 +83,7 @@ function stagedMerge(t, prefix, { base, session, main }) {
   const checkout = path.join(home.root, "wt");
   const run = (args) => git(checkout, args, home.home);
   const put = (files) => Object.entries(files).forEach(([file, text]) => {
+    if (text === null) { rmSync(path.join(checkout, file)); return; }
     mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
     writeFileSync(path.join(checkout, file), text);
   });
@@ -197,4 +198,19 @@ test("a conflict anywhere else is left to the writer", (t) => {
   const result = runNode(SCRIPT, ["--worktree", checkout], home.home);
   assert.equal(result.status, 2);
   assert.match(result.json.reason, /conflicts outside the Storybook release files: apps\/app\/page\.tsx/);
+});
+
+test("a same-version merge renumbers the session entry in a moved history file", (t) => {
+  const moved = "apps/storybook/stories/releases/december.ts";
+  const prior = Array.from({ length: 12 }, (_, index) => entry(`20.0.${index}`, `Existing release ${index}`));
+  const merge = stagedMerge(t, "vibe-history-moved-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(...prior) },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: null, [moved]: history(entry("20.1.0", "session"), ...prior) },
+    main: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "base branch"), ...prior) },
+  });
+  const result = merge.result();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!existsSync(path.join(merge.checkout, HISTORY)));
+  assert.equal(readFileSync(path.join(merge.checkout, moved), "utf8"),
+    history(entry("20.2.0", "session"), entry("20.1.0", "base branch"), ...prior));
 });

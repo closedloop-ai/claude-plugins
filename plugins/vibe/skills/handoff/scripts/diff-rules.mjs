@@ -30,7 +30,7 @@ import { checkRetiredTestDeletions } from "./retirement-evidence.mjs";
 import { checkFlagRetirement } from "./flag-retirement.mjs";
 import { routeSpecs } from "./route-specs.mjs";
 import { escapeRegExp, SOURCE_FILE } from "./source-imports.mjs";
-import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout, frozenRenderRetired } from "../../vibe/scripts/area-paths.mjs";
 import { checkTouchLeadCoverage, surfaceFixProblems } from "./surface-fix-evidence.mjs";
 import { checkSourceLineCeiling } from "./source-line-ceiling.mjs";
 import { isGeneratedFile } from "./generated-files.mjs";
@@ -622,6 +622,7 @@ function checkStories(files, allFiles, repo, logged, add) {
  * itself are the inventory's `v1Stories` and `compileOnlyV1Repairs`.
  */
 function checkFrozenRenders(files, repo, logLines, add, warn) {
+  if (repo.frozenLayout?.retired) return;
   // A ticket-authorized move or retirement is no longer frozen, so its render is not held to main's.
   const stories = repo.frozenStories().filter((story) => !repo.frozenStoryMoves?.has(story));
   if (stories.length === 0) {
@@ -923,7 +924,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   reportStep("read diff rule inputs");
   const repo = gitRepo(worktree, base, isFrozenStory, storyReplacements,
     compileDiffRules(providerDataOr(binding, "recipes", "diffRules", null), binding), sessionInternalIds(worktree, log),
-    frozenLayout(worktree, { binding }));
+    frozenRenderRetired(worktree, base) ? { retired: true } : frozenLayout(worktree, { binding }));
   repo.frozenStoryMoves = frozenStoryMoves;
   // Binary patches have no ---/+++ lines. Read their paths from the same name-status format the render CLI uses.
   if (/^Binary files .* differ$/m.test(diff)) {

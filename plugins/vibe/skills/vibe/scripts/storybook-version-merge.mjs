@@ -169,13 +169,22 @@ function main(argv) {
   const release = readStorybookRules((file) => { try { return readFileSync(path.join(worktree, file), "utf8"); } catch { return null; } })?.config?.release;
   if (!release?.versionFile) return refuse("the repository declares no Storybook release files");
   const history = (release.historyFiles ?? []).map(pathMatcher);
+  const mergeBase = git(worktree, ["merge-base", "HEAD", "MERGE_HEAD"]);
+  const sessionEdits = git(worktree, ["diff", "--name-status", "-z", "--find-renames", mergeBase, "HEAD"]).split("\0");
+  const origins = new Map();
+  for (let i = 0; i < sessionEdits.length - 1;) {
+    const kind = sessionEdits[i++];
+    const old = sessionEdits[i++];
+    if (kind.startsWith("R")) origins.set(sessionEdits[i++], old);
+    else if (kind === "A" || kind === "M") origins.set(old, kind === "A" ? null : old);
+  }
+  const historyFile = file => history.some(matches => matches(file) || (origins.get(file) && matches(origins.get(file))));
   const conflicted = git(worktree, ["diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
-  const outside = conflicted.filter((file) => file !== release.versionFile && !history.some((matches) => matches(file)));
+  const outside = conflicted.filter((file) => file !== release.versionFile && !historyFile(file));
   if (outside.length) return refuse(`conflicts outside the Storybook release files: ${outside.join(", ")}`);
   const field = release.versionField ?? "version";
   // A conflicted version file has its three sides in the index; a clean one is read from the commits themselves.
   const versionConflicted = conflicted.includes(release.versionFile);
-  const mergeBase = git(worktree, ["merge-base", "HEAD", "MERGE_HEAD"]);
   const show = (revision, file) => git(worktree, ["show", `${revision}:${file}`]) + "\n";
   const sides = versionConflicted ? [":1", ":2", ":3"] : [mergeBase, "HEAD", "MERGE_HEAD"];
   const [base, session, mainVersion] = sides.map((revision) => capturedJson(show(revision, release.versionFile))[field]);
@@ -193,11 +202,9 @@ function main(argv) {
     resolved.set(file, merged);
   }
   if (collides) {
-    const added = new Set(git(worktree, ["diff", "--name-only", "--diff-filter=A", mergeBase, "HEAD"]).split("\n"));
-    const changed = git(worktree, ["diff", "--name-only", mergeBase, "HEAD"]).split("\n")
-      .filter((file) => !conflicted.includes(file) && history.some((matches) => matches(file)));
-    for (const file of changed) {
-      const original = added.has(file) ? "" : show(mergeBase, file);
+    for (const [file, originalPath] of origins) {
+      if (conflicted.includes(file) || !historyFile(file)) continue;
+      const original = originalPath ? show(mergeBase, originalPath) : "";
       const merged = renumberHistory(original, show("HEAD", file), readFileSync(path.join(worktree, file), "utf8"), session, version);
       if (merged === null) return refuse(`${file}: the session did more than add its release entry; the writer resolves it`);
       resolved.set(file, merged);

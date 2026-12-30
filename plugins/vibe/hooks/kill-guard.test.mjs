@@ -177,7 +177,10 @@ test("a session reads its recorded process tree as pid, parent and elapsed time,
   t.after(() => child.kill());
   const cli = (...args) => spawnSync(process.execPath, [RECORDER, ...args], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
   assert.notEqual(cli("tree", String(child.pid)).status, 0, "unrecorded");
-  assert.equal(cli("own", String(child.pid)).status, 0);
+  // Each shell tool call has a different shell process, even in the same session.
+  const owned = spawnSync("bash", ["-c", '"$@"; status=$?; exit "$status"', "shell",
+    process.execPath, RECORDER, "own", String(child.pid)], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.equal(owned.status, 0, owned.stderr);
   const printed = cli("tree", String(child.pid));
   assert.equal(printed.status, 0, printed.stderr);
   assert.match(printed.stdout, new RegExp(`^${child.pid} ${process.pid} [\\d:-]+\n$`));

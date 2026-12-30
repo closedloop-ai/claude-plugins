@@ -410,3 +410,20 @@ test("on a seed refresh branch the commit runs the seed walk guard and refuses a
   const ordinary = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-124: Ordinary change"], home);
   assert.equal(ordinary.status, 0, JSON.stringify(ordinary.json));
 });
+
+test("a message-only amend runs the normal hooks on the same unpushed session tree", t => {
+  const { home, checkout } = setup(t);
+  const branch = git(checkout, ["branch", "--show-current"], home);
+  writeRecord(checkout, home, { slug: "message-amend", branch });
+  write(checkout, "apps/app/page.tsx", "new page\n");
+  assert.equal(runNode(SCRIPT, ["--worktree", checkout, "--subject", "First message"], home).status, 0);
+  const tree = git(checkout, ["rev-parse", "HEAD^{tree}"], home);
+  const gd = git(checkout, ["rev-parse", "--absolute-git-dir"], home);
+  const hook = path.join(gd, "hooks", "commit-msg");
+  writeFileSync(hook, "#!/bin/sh\ncp \"$1\" \"$(git rev-parse --absolute-git-dir)/hook-message\"\n", { mode: 0o755 });
+  const result = runNode(SCRIPT, ["--worktree", checkout, "--amend", "--subject", "Better message", "--body", "Reason"], home);
+  assert.equal(result.json.amended, true, JSON.stringify(result.json));
+  assert.equal(git(checkout, ["rev-parse", "HEAD^{tree}"], home), tree);
+  assert.equal(git(checkout, ["log", "-1", "--format=%B"], home).trim(), "Better message\n\nReason");
+  assert.match(readFileSync(path.join(gd, "hook-message"), "utf8"), /Better message/);
+});

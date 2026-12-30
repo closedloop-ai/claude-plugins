@@ -23,7 +23,7 @@ function fixture(options) {
 
 const { readUsageReadings, usageStatuses } = await import('./usage-state.mjs');
 
-const withoutUsageReadMetadata = (text) => text.replace(/ read=[^\s]+ source=[^\s]+/g, '');
+const withoutUsageReadMetadata = (text) => text.replace(/^snapshot-step .*\n/gm, '').replace(/ read=[^\s]+ source=[^\s]+/g, '');
 
 test('a blank gh read keeps the last value for each key, so it is not an event', TIMEOUT, () => {
   const f = fixture();
@@ -372,4 +372,17 @@ test('ISS-15852 each configured machine reports its own Claude usage, and a fail
   assert.match(failed, /^claude-usage remote session=under80% week=under80% read=\S+ source=snapshot failed=\S+$/m);
   assert.equal(claude('remote').status, 'readfail');
   assert.equal(claude('local').status, 'ok', 'the local reading is still cached');
+});
+
+test("a bounded remote timeout names its probe and later probes still run", TIMEOUT, () => {
+  const f = fixture();
+  const state = join(f.root, "remote");
+  mkdirSync(state);
+  const ssh = join(f.root, "bin", "ssh");
+  writeFileSync(ssh, "#!/bin/sh\ncat >/dev/null\nexit 124\n", { mode: 0o755 });
+  writeFileSync(join(f.work, "config.env"), `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${state}\nCLAUDE_USAGE=0\n`);
+  const output = f.run("ok");
+  assert.match(output, /^snapshot-step remote-hook-approval .* TIMED-OUT$/m);
+  assert.match(output, /^snapshot-step remote-docker-disk .* TIMED-OUT$/m);
+  assert.match(output, /^snapshot-step local-codex-usage .* exit=0$/m);
 });

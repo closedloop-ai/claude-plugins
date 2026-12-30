@@ -56,6 +56,11 @@ export function testScriptOwner(worktree, head) {
   };
 }
 
+/** Resolve the repository's browser runner and file scope for a Storybook play. */
+export function storyTestCommand(worktree, head, file) {
+  return testRunner(worktree, head, sessionBinding(worktree))(file, ValidationChange.Play)?.command ?? null;
+}
+
 function testRunner(worktree, head, binding) {
   const routes = providerDataOr(binding, "recipes", "changedTests", []);
   const manifest = directory => {

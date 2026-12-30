@@ -1,5 +1,7 @@
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { captureCarryReason } from "../../../skills/handoff/scripts/qa-impact.mjs";
 import { absoluteGitDir } from "./session-record.mjs";
 import { documentationOnlyMainMerge } from "./main-merge-evidence.mjs";
 import { writeAtomic } from "./owned-state.mjs";
@@ -45,14 +47,29 @@ export function acceptedCriticFindings(worktree, head) {
   const gitDir = absoluteGitDir(worktree);
   const exact = acceptedCriticAt(gitDir, head);
   if (exact) return exact;
-  let parent;
+  let saved;
+  let ancestors;
   try {
-    parent = execFileSync("git", ["-C", worktree, "rev-parse", "--verify", `${head}^1`],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    saved = new Set(readdirSync(path.dirname(acceptanceFile(gitDir, head))));
+    if (!saved.size) return undefined;
+    ancestors = execFileSync("git", ["-C", worktree, "rev-list", "--first-parent", head],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 }).trim().split("\n").slice(1);
   } catch { return undefined; }
-  if (!documentationOnlyMainMerge(worktree, parent, head)) return undefined;
-  const earlier = acceptedCriticAt(gitDir, parent);
-  return earlier && { ...earlier, carriedFrom: parent };
+  for (const [index, ancestor] of ancestors.entries()) {
+    if (!saved.has(ancestor + ".json")) continue;
+    const earlier = acceptedCriticAt(gitDir, ancestor);
+    if (!earlier) continue;
+    if (captureCarryReason(worktree, ancestor, head, [])
+        || index === 0 && documentationOnlyMainMerge(worktree, ancestor, head)) return { ...earlier, carriedFrom: ancestor };
+    // Only nominate an old report if it still has a usable capture. The handoff
+    // validates each round and its covered paths against the candidate again.
+    const { text } = readEvidence(earlier.path, earlier);
+    const { rounds } = JSON.parse(text);
+    if (Array.isArray(rounds) && rounds.some(round => Array.isArray(round?.captures)
+        && round.captures.some(capture => Array.isArray(capture?.paths) && capture.paths.length > 0
+          && captureCarryReason(worktree, round.head, head, capture.paths)))) return { ...earlier, carriedFrom: ancestor };
+  }
+  return undefined;
 }
 
 function acceptedCriticAt(gitDir, head) {

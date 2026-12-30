@@ -1,3 +1,4 @@
+import { captureCarryReason } from "../../../skills/handoff/scripts/qa-impact.mjs";
 import { acceptedCriticFindings } from "./visual-critic-evidence.mjs";
 import { capturedRuntime, isCaptureRuntime, recordedMainBaselines } from "./capture-ledger.mjs";
 import { readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
@@ -306,7 +307,7 @@ function reasonVerdicts(record, changed, reviewed) {
 
 /** Validate the capture ledger, including accepted reasons and verified blocking overflow. */
 function captureProblems(record, root, current, changed, verification) {
-  const { git, worktree, reviewed } = verification;
+  const { git, worktree, sourceWorktree = worktree, reviewed } = verification;
   const verdicts = changed ? reasonVerdicts(record, changed, () => reviewed) : new Map();
   const explained = (file) => verdicts.get(file) === true;
   const noRounds = !Array.isArray(record.rounds) || record.rounds.length === 0;
@@ -353,8 +354,10 @@ function captureProblems(record, root, current, changed, verification) {
       }
       artifacts.add(capture.png);
       const overflow = overflowProblems(capture, round, root, artifacts, context);
-      if (fresh) defects.push(...overflow);
-      if (fresh) for (const file of capture.paths) {
+      const reason = !fresh && sourceWorktree ? captureCarryReason(sourceWorktree, round.head, current, capture.paths) : null;
+      if (reason) verification.carried?.push({ round: round.id, surface: capture.surface, target: capture.target, from: round.head, to: current, reason });
+      if (fresh || reason) defects.push(...overflow);
+      if (fresh || reason) for (const file of capture.paths) {
         if (!desktopPath(file) || round.runtime === "electron") covered.add(file);
       }
     }
@@ -454,11 +457,14 @@ export function readVisualQaFindings(file, head, git, binding, coverage, worktre
     const record = JSON.parse(text);
     let recorded;
     const decisionTableWorktree = coverage?.decisionTableWorktree === undefined ? worktree : coverage.decisionTableWorktree;
-    const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, baseGit: coverage?.baseGit ?? git, worktree: decisionTableWorktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly,
+    const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, baseGit: coverage?.baseGit ?? git, worktree: decisionTableWorktree, sourceWorktree: worktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly, carried: [],
       recorded: () => (recorded ??= recordedDispositions(fingerprint, coverage?.gateWitness, head, coverage?.gateBranch)), verified: [] };
     const evidenceHead = accepted?.carriedFrom ?? head;
-    const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : evidenceHead, binding, coverage, verification);
-    return { fingerprint, problems, verifiedDispositions: verification.verified, ...(problems.length ? {} : { record }) };
+    const findingsHead = coverage?.renderSection ? record?.head : evidenceHead;
+    const captureHead = coverage?.renderSection ? findingsHead : head;
+    const problems = parsedFindingsProblems(record, fingerprint.path, findingsHead, binding, coverage, verification, captureHead);
+    return { fingerprint, problems, verifiedDispositions: verification.verified,
+      ...(verification.carried.length ? { carriedCaptures: verification.carried } : {}), ...(problems.length ? {} : { record }) };
   } catch (error) {
     if (expected && error.code === "ENOENT") return { problems: ["the handoff gate's visual QA findings could not be verified"] };
     if (expected && error.message.startsWith("Evidence changed:")) return { problems: ["handoff visual QA findings changed since the gate"] };
@@ -477,10 +483,10 @@ function headProblems(parsed, file, head, git) {
   return covers ? [] : [`visual QA findings ${file} ran on ${qaHead}, not the current source ${current || "(unknown)"}: ${VISUAL_QA_STEP}`];
 }
 
-function parsedFindingsProblems(parsed, file, head, binding, coverage, verification) {
+function parsedFindingsProblems(parsed, file, head, binding, coverage, verification, captureHead = head) {
   const stale = headProblems(parsed, file, head, verification.git);
   if (stale.length) return stale;
-  const current = String(head ?? "").toLowerCase();
+  const current = String(captureHead ?? "").toLowerCase();
   const problems = dispositionProblems(parsed?.findings, binding,
     // Rendering the section runs before the gate, which then checks the critic's acceptance of the same bytes.
     { reviewed: verification.reviewed || coverage?.renderSection === true });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import test, { after } from "node:test";
 import { rebuildStatics, writeSubsetConfig } from "./frozen-render.mjs";
 import { bindProviderInProcess, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
@@ -51,6 +52,30 @@ test("a subset config reuses .storybook's main and preview and collects only the
   assert.throws(() => writeSubsetConfig(bare, [FIRST], "t"), /has no main file/);
 });
 
+test("an outside config restores the Vite root and early stylesheet search", async (t) => {
+  const { root, cleanup } = makeHome("vibe-frozen-vite-root-");
+  t.after(cleanup);
+  const dir = worktree(root, "wt", [FIRST]);
+  const storybook = path.join(dir, "apps", "storybook");
+  const original = path.join(storybook, ".storybook", "main.ts");
+  writeFileSync(original, `export default {
+    framework: { name: "@storybook/react-vite", options: { builder: { viteConfigPath: null, configLoader: "runner" } } },
+    core: { builder: { name: "@storybook/builder-vite", options: { viteConfigPath: "unused.vite.config.ts" } } },
+    async viteFinal(config, { configType }) {
+      return { ...config, originalRoot: config.root, configType, root: "/different" };
+    },
+  };\n`);
+  const configDir = writeSubsetConfig(dir, [FIRST], null, path.join(root, "outside"));
+  const { default: main } = await import(pathToFileURL(path.join(configDir, "main.ts")).href);
+  assert.deepEqual(await main.viteFinal({ root: root, base: "./" }, { configType: "PRODUCTION" }),
+    { root: storybook, originalRoot: storybook, configType: "PRODUCTION", base: "./" });
+  const { builder: options } = main.framework.options;
+  assert.equal(options.configLoader, "runner");
+  const { default: earlyConfig } = await import(pathToFileURL(options.viteConfigPath).href);
+  assert.deepEqual(await earlyConfig({ command: "build", mode: "production" }),
+    { publicDir: path.join(storybook, "public"), css: { postcss: storybook } });
+});
+
 test("both checkouts build at once in one heavy slot, each from its own subset config, removed afterwards (ISS-14395)", async (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-subset-build-");
   t.after(cleanup);
@@ -58,6 +83,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   const base = worktree(root, "base", [FIRST]);
   const head = worktree(root, "head", [FIRST, SHARED]);
   const calls = [];
+  const stagingPaths = [];
   const run = (command, args, options) => {
     calls.push({ command, args, options });
     const slot = args.findIndex((arg) => path.basename(arg) === "slot-lock.sh");
@@ -73,10 +99,12 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
       rest = more.slice(Number(count));
       assert.equal(cwd, path.join(dir, "apps", "storybook"));
       const configDir = buildArgs[buildArgs.indexOf("--config-dir") + 1];
-      assert.ok(configDir.startsWith(path.join(dir, "apps", "storybook", ".storybook-frozen-")));
+      assert.ok(!configDir.startsWith(dir + path.sep));
       const main = readFileSync(path.join(configDir, "main.ts"), "utf8");
       assert.equal(main.includes("second.stories.tsx"), dir === head, "a story file a checkout lacks is left out of its subset");
       const staging = buildArgs.at(-1);
+      assert.ok(!staging.startsWith(dir + path.sep));
+      stagingPaths.push(staging);
       mkdirSync(staging, { recursive: true });
       writeFileSync(path.join(staging, "index.html"), `built ${path.basename(dir)}`);
       writeIndex(staging, dir === head ? [FIRST, SHARED] : [FIRST]);
@@ -86,6 +114,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   };
   await rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] });
   assert.equal(calls.length, 1);
+  assert.ok(stagingPaths.every(staging => !existsSync(path.dirname(staging))));
   for (const dir of [base, head]) {
     assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), `built ${path.basename(dir)}`);
     assert.deepEqual(subsetDirs(dir), [], "the subset config is removed after the build");

@@ -27,7 +27,7 @@ import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-p
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation } from "../../vibe/scripts/engineering-limitation.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
-import { isCollectedTestFile, isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
+import { isCollectedTestFile, isE2ePath, isTestFile, STORY_FILE, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
 import { settlementSources } from "./ruling-evidence.mjs";
@@ -40,7 +40,7 @@ import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTes
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
 import { committedLaneDelta, QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
-import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
+import { desktopProofLeftByRuling, leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
 import { assertionChanges, parseDiff, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -169,7 +169,7 @@ export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS, k
     lanes.push("web-host");
     if (visual.some((file) => areas.desktopHost.some((prefix) => file.startsWith(prefix)))) lanes.push("desktop-host");
     if (touchFlows.length > 0) lanes.push("webkit-iphone", "chromium-pixel");
-    if (changed.some((file) => /\.stories\.tsx?$/.test(file))) lanes.push("storybook-plays");
+    if (changed.some((file) => STORY_FILE.test(file))) lanes.push("storybook-plays");
   }
   if (changed.some(isE2ePath)) lanes.push("e2e");
   return lanes;
@@ -363,7 +363,7 @@ function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
   const from = prior?.head;
   if (!Number.isSafeInteger(prior?.number) || !/^[a-f0-9]{40}$/.test(from ?? "") || from === commit
     || !/^[a-f0-9]{40}$/.test(commit ?? "")) return false;
-  if (leftByRuling(run, rulingId, commit)) return true;
+  if (leftByRuling(run, rulingId)) return true;
   if (run.carriedFrom !== from || evidence.qaImpactRequest?.lastQa?.boundary !== from
     || !evidence.runs.some((entry) => entry?.lane === run.lane && entry.command === run.command
       && entry.commit === from && entry.status === "passed" && hasEvidenceText(entry.outcome))) return false;
@@ -417,11 +417,13 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const allRuns = Array.isArray(runsFile?.runs) ? runsFile.runs : [];
   const follows = new Set(allRuns.filter((run) => unaffectedFollowUpQa(run, runsFile, commit, worktree, rulingId)));
   const carriedProof = (run) => run?.commit !== commit && [...follows].some((next) => next.carriedFrom === run?.commit && next.lane === run?.lane && next.command === run?.command);
-  const older = Boolean(commit) && allRuns.some((run) => run?.commit && run.commit !== commit && !carriedProof(run));
+  const older = Boolean(commit) && allRuns.some((run) => run?.commit && run.commit !== commit && !carriedProof(run) && !leftByRuling(run, rulingId));
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) return [recomputed.problem];
   const impactKey = recomputed?.impact?.laneKey;
-  return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).flatMap((lane) => {
+  const lanes = new Set(requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds));
+  if (lanes.has("web-host") && allRuns.some(run => run?.lane === "storybook-plays")) lanes.add("storybook-plays");
+  return [...(recomputed?.carryProblems ?? []), ...[...lanes].flatMap((lane) => {
     if (lane === "e2e") {
       const rules = prRules(worktree);
       const { covered } = targetedNativeDesktopCoverage(runsFile, worktree, commit, rulingId, readNativeDesktop);
@@ -434,13 +436,13 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
     }
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];
-    return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
+    return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId)
       ? (run.command ? [] : [`${lane}: command missing`]) : [
       ...(passedOrMainPreexisting(run) ? [] : [`${lane}: ${run.status ?? "no status"}; a pull request never opens on an unfinished or failed run`]),
       ...(run.command && run.outcome ? [] : [`${lane}${NO_OUTCOME}`]),
       ...(impactKey && run.commit !== commit && run.laneKey !== impactKey && !recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: changed-file scope ${run.laneKey ?? "missing"} does not match recomputed ${impactKey}`] : []),
       ...(run.commit !== commit && !verifiedLaneCarry(run, commit, worktree, recomputed) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
-      ...(lane === "storybook-plays" ? playVerdictProblems(run) : []),
+      ...(lane === "storybook-plays" ? playVerdictProblems(run, isMainPreexisting(run)) : []),
     ]);
   })];
 }
@@ -576,7 +578,9 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
           requiredTests, ticketText, rulingsText }),
         ...(changedTests ? [] : [
           ...ciCheckProblems(runs, changed, testedCommit),
-          ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit),
+          ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit, {
+            rulingId: targetedTestsRuling(runs, { ticketText, rulingsText }).id,
+          }),
         ]),
       ] }),
     };
@@ -772,7 +776,8 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
     ...sourceProblems,
     ...scopeProblems,
     ...candidateProblem,
-    ...testIntegrityProblems(evidence, files, readSource, commit, receiptDir, readCandidates, worktree),
+    ...testIntegrityProblems(evidence, files.filter(({ path }) => !desktopProofLeftByRuling(evidence, rules.desktopSpecs, ruling.id, path)),
+      readSource, commit, receiptDir, readCandidates, worktree),
     ...capabilityProbeProblems(evidence, worktree, commit, probeCapability, currentCommit),
   ];
 }
@@ -934,7 +939,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   const runs = Array.isArray(runsFile?.testRuns) ? runsFile.testRuns : [];
   const laneRuns = runs.filter((run) => run?.lane);
   const atHead = probeBoundRow(runsFile, commit, worktree);
-  const older = Boolean(commit) && (inventory.commit !== commit || laneRuns.some((run) => run?.commit && !atHead(run)));
+  const older = Boolean(commit) && (inventory.commit !== commit || laneRuns.some((run) => run?.commit && !atHead(run) && !leftByRuling(run, rulingId)));
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) problems.push(recomputed.problem);
   problems.push(...(recomputed?.carryProblems ?? []));
@@ -953,7 +958,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
     else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
       && !(targetedDesktopPassed && lane.name === "desktop-e2e" && isDesktopE2eLane(lane.command))
-      && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
+      && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command
         && (!impactKey || atHead(run) || run.laneKey === impactKey || recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)))
         && (atHead(run) || verifiedLaneCarry(run, commit, worktree, recomputed))

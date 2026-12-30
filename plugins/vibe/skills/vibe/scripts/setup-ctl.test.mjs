@@ -135,9 +135,10 @@ test("a free port is the first in the range that answers free, null when none", 
   assert.equal(await freePort(async () => true), STORYBOOK_PORTS.first);
 });
 
-function storybookCtl({ record, probes = {}, logs = "Local: http://localhost:6100", alive = () => true, extra = [] }) {
+function storybookCtl({ record, register = () => true, probes = {}, logs = "Local: http://localhost:6100", alive = () => true, extra = [] }) {
   const calls = [];
   const detached = [];
+  const owned = [];
   const ctl = createSetupCtl({
     run: router([
       ["vibe-sessions.mjs show", ok({ ok: true, session: record })],
@@ -148,13 +149,14 @@ function storybookCtl({ record, probes = {}, logs = "Local: http://localhost:610
     ...clock(),
     isPortFree: async (port) => port === 6100,
     detach: (command, args, options) => { detached.push({ command, args, options }); return 4242; },
+    registerServer: (pid, cwd) => { owned.push({ pid, cwd }); return register(pid, cwd); },
     probe: async (url) => probes[url] ?? false,
     alive,
     exists: () => true,
     readFile: () => logs,
     recipe: (worktree, key) => (key === "storybook" ? STORYBOOK_RECIPE : null),
   });
-  return { ctl, calls, detached };
+  return { ctl, calls, detached, owned };
 }
 
 // The Storybook command the ClosedLoop provider's recipes declare.
@@ -167,13 +169,14 @@ test("a Storybook that is alive and answers is reused, never started a second ti
 });
 
 test("a stale recorded Storybook is replaced: started on the first free port, recorded with the rest of the stack kept", async () => {
-  const { ctl, detached, calls } = storybookCtl({
+  const { ctl, detached, calls, owned } = storybookCtl({
     record: { stack: { storybookUrl: "http://localhost:6101", storybookPid: 9, desktopPid: 77 } }, alive: () => false, probes: { "http://localhost:6100": true },
   });
   const result = await ctl.storybook({ worktree: "/wt" });
   assert.deepEqual(result, { status: Status.Ok, reused: false, url: "http://localhost:6100", pid: 4242 });
   assert.deepEqual([detached[0].command, ...detached[0].args], ["pnpm", "--filter", "storybook", "exec", "storybook", "dev", "-p", "6100", "--ci", "--no-open"]);
   assert.equal(detached[0].options.logFile, "/gd/vibe-storybook.log");
+  assert.deepEqual(owned, [{ pid: 4242, cwd: "/wt" }]);
   const touch = calls.find((call) => call.line.includes("vibe-sessions.mjs touch")).line;
   assert.match(touch, /"desktopPid":77/);
   assert.match(touch, /"storybookPid":4242/);
@@ -185,6 +188,14 @@ test("a Storybook that never answers is BLOCKED with the log tail and records no
   assert.equal(result.status, Status.Blocked);
   assert.match(result.evidenceTail, /port in use/);
   assert.ok(!calls.some((call) => call.line.includes("vibe-sessions.mjs touch")));
+});
+
+test("a Storybook that exits during registration reports its startup log", async () => {
+  const { ctl, calls } = storybookCtl({ record: {}, register: () => false, logs: "Error: port in use" });
+  const result = await ctl.storybook({ worktree: "/wt" });
+  assert.equal(result.status, Status.Blocked);
+  assert.match(result.evidenceTail, /port in use/);
+  assert.ok(!calls.some(call => call.line.includes("vibe-sessions.mjs touch")));
 });
 
 test("desktop profile: prepare, the claim line saved through desktop-auth, then the next step named", () => {
@@ -305,6 +316,7 @@ test("without a provider recipe Storybook starts through the package's own story
     run: router([["vibe-sessions.mjs show", ok({ ok: true, session: { stack: {} } })], ["rev-parse --absolute-git-dir", ok("/gd\n")],
       ["vibe-sessions.mjs touch", ok({ ok: true })]]),
     ...clock(), isPortFree: async (port) => port === 6100, probe: async (url) => url === "http://localhost:6100",
+    registerServer: () => {},
     detach: (command, args) => { detached.push([command, ...args]); return 7; }, alive: () => true, readFile: () => "Local: x",
     exists: (file) => file.endsWith("yarn.lock") || file.endsWith("vibe-storybook.log"), recipe: () => null,
   });
